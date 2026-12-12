@@ -1,0 +1,12 @@
+[project]
+name = "muon-quantization-flip"
+version = "0.1.0"
+description = "Empirical audit of the Adam vs. Muon quantization sign flip across llama.cpp GGUFs and activation-quantized serving."
+requires-python = ">=3.11"
+dependencies = [
+    "huggingface-hub>=0.25.0",
+    "matplotlib>=3.9.0",
+    "numpy>=1.26.0",
+    "torch>=2.5.0",
+    "transformers>=4.46.0",
+]
