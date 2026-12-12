@@ -185,9 +185,44 @@ All 7 transformer linear layers (`q/k/v/o/gate/up/down`) quantized identically a
 
 ---
 
-## 6. Artifact Index
+## 6. Addendum: `1T-Muon-OSP` Head/Embedding Table Isolation & `output_norm` Unfolding Controls
 
-- Audit script: [audit_osp14b.py](../audit_osp14b.py)
-- Complete raw JSON results (all 5 checkpoints, per-layer spectra/activations, chunk-level GGUF stats, 10,000-resample bootstrap CIs, and 8-scheme PyTorch flip matrix): [part_e_osp14b_results.json](part_e_osp14b_results.json)
-- Full raw measurements (all 5 checkpoints, per-layer geometry, chunk-level GGUF stats, 10,000-resample bootstrap CIs, and 8-scheme PyTorch flip matrix): [`part_e_osp14b_results.json`](part_e_osp14b_results.json)
+To close the sharpest possible critique of the `1T` `llama.cpp` gap — that pre-folded `SSNorm` (`output_norm = 0.0500`, `lm_head rms = 4.90`, `max = 93.5`) and `EmbProj` (`embed_tokens rms = 3.29`) inflated `Q4_K_M+imatrix` to `+586%` while PyTorch `W4A16` (with BF16 head/embeds) was `+12%` — we ran three controlled `llama.cpp` ablations plus single-table isolation diagnostics (`part_e_head_unfold_controls.py`, [`part_e_1t_head_unfold_controls.json`](part_e_1t_head_unfold_controls.json)):
+
+1. **Control A (`q8_0` tables):** `--output-tensor-type q8_0 --token-embedding-type q8_0` on both `1t_adam` and `1t_muon_ssnorm_embproj`.
+2. **Control B (`bf16` tables):** `--output-tensor-type bf16 --token-embedding-type bf16` (exact lossless table match to PyTorch `W4A16`).
+3. **Control C (Unfolded `output_norm` on `1t_muon_ssnorm_embproj`):** Unfolded BF16 GGUF via exact power-of-two scale `16.0` (`2^4`, shifting only IEEE exponent bits — zero BF16 mantissa rounding; note that non-dyadic `20.0` introduces `0.00051` nats BF16 mantissa rounding whereas `16.0` gives `0.000000` KLD equivalence): `output_norm.weight *= 16.0` (`0.0500 -> 0.8008`) and `output.weight /= 16.0` (`rms 4.896 -> 0.306`, matching `1t_adam`'s `0.308`; `absmax 93.5 -> 5.84`). Verified exact BF16 equivalence on Wiki (`mean_kld = 0.000000`, `PPL = 10.450501` vs. `10.450500`, `rel_diff = 1e-7`, `Top-1 = 99.994%`) and Code (`mean_kld = 0.000000`, `PPL = 5.414056` vs. `5.414100`, `rel_diff = 8.1e-6`), then computed fresh `1t_muon_unfolded.imatrix.gguf` and quantized with default table types.
+4. **Single-Table Diagnostics (`Q4_K_M` on `1t_muon_ssnorm_embproj`):** `--output-tensor-type bf16` alone vs. `--token-embedding-type bf16` alone.
+
+![1T-Muon-OSP Table-Precision & output_norm Unfolding Controls](part_e_1t_head_unfold_controls.png)
+
+### 6.1 Complete Table-Precision & Unfolding Results (`16,320` Scored Tokens / Corpus)
+
+| Corpus | Arm | Quant | `1T-Adam` `+IMAT` KLD (`PPL` / `p99` / `Top-1`) | `1T-Muon` `+IMAT` KLD (`PPL` / `p99` / `Top-1`) | `Muon` vs. `Adam` ΔKLD `[95% CI]` (`z`) | `--imatrix` Cut (`Adam` vs. `Muon`, Blinding) |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
+| **Wiki** | **Default** | `Q2_K` | `0.25475` (`13.25` / `1.75` / `75.2%`) | `1.12924` (`32.68` / `5.48` / `51.5%`) | `+343.3%` `[+326.9, +360.6]` (`z=+48.8`) | `-56.3%` vs. `-20.5%` (`2.7×`) |
+| | | `IQ3_S` | `0.06598` (`10.88` / `0.46` / `86.9%`) | `0.26719` (`13.43` / `1.50` / `73.8%`) | `+305.0%` `[+292.7, +317.8]` (`z=+41.7`) | `-96.8%` vs. `-41.8%` (`2.3×`) |
+| | | `Q4_K_M` | `0.01317` (`10.27` / `0.09` / `93.6%`) | `0.09029` (`11.46` / `0.81` / `84.2%`) | `+585.7%` `[+531.2, +645.2]` (`z=+22.0`) | `-60.0%` vs. `-8.6%` (`7.0×`) |
+| | **Control A (`q8_0`)** | `Q2_K` | `0.22896` (`12.92` / `1.60` / `76.4%`) | `0.90596` (`25.98` / `4.56` / `56.0%`) | **`+295.7%`** `[+282.1, +309.7]` (`z=+59.2`) | `-56.2%` vs. `-26.6%` (`2.1×`) |
+| | | `IQ3_S` | `0.06256` (`10.85` / `0.44` / `87.4%`) | `0.21733` (`12.74` / `1.29` / `77.2%`) | **`+247.4%`** `[+230.9, +263.7]` (`z=+35.5`) | `-97.2%` vs. `-47.7%` (`2.0×`) |
+| | | `Q4_K_M` | `0.01199` (`10.26` / `0.08` / `93.9%`) | **`0.04579`** (`10.97` / `0.29` / `88.6%`) | **`+281.9%`** `[+270.1, +294.5]` (`z=+43.3`) | `-62.0%` vs. `-20.0%` (`3.1×`) |
+| | **Control B (`bf16`)** | `Q2_K` | `0.22898` (`12.92` / `1.62` / `76.4%`) | `0.90912` (`26.10` / `4.59` / `56.0%`) | **`+297.0%`** `[+283.3, +311.3]` (`z=+58.9`) | `-56.2%` vs. `-26.0%` (`2.2×`) |
+| | | `IQ3_S` | `0.06229` (`10.84` / `0.45` / `87.3%`) | `0.21483` (`12.72` / `1.29` / `77.4%`) | **`+244.9%`** `[+228.0, +261.5]` (`z=+34.4`) | `-97.2%` vs. `-47.9%` (`2.0×`) |
+| | | `Q4_K_M` | `0.01184` (`10.26` / `0.08` / `94.0%`) | **`0.04386`** (`10.94` / `0.28` / `89.0%`) | **`+270.6%`** `[+259.1, +282.9]` (`z=+41.4`) | `-62.3%` vs. `-19.9%` (`3.1×`) |
+| | **Control C (unfold)** | `Q2_K` / `IQ3_S` / `Q4_K_M` | *(same Adam)* | **`1.12924` / `0.26719` / `0.09029`** | **`0.000%` change vs. default!** | *(exact bit-for-bit match)* |
+| **Code** | **Control A (`q8_0`)** | `Q2_K` / `IQ3_S` / `Q4_K_M` | `0.2243` / `0.0558` / `0.0106` | `1.0278` / `0.1893` / `0.0420` | **`+358%` / `+239%` / `+296%`** (`z=+23..+26`) | `8.8×` / `2.0×` / `6.7×` blinder |
+| | **Control B (`bf16`)** | `Q2_K` / `IQ3_S` / `Q4_K_M` | `0.2247` / `0.0558` / `0.0106` | `1.0407` / `0.1871` / `0.0404` | **`+363%` / `+236%` / `+283%`** (`z=+23..+25`) | `11.6×` / `2.0×` / `7.7×` blinder |
+| | **Control C (unfold)** | `Q2_K` / `IQ3_S` / `Q4_K_M` | *(same Adam)* | **`1.25352` / `0.21744` / `0.06943`** | **`0.000%` change vs. default!** | *(exact bit-for-bit match)* |
+
+- **Single-Table Attribution (`1T-Muon` `Q4_K_M+imatrix`):**
+  - `--token-embedding-type bf16` alone: `0.09029 → 0.08957` Wiki (`-0.8%`), `0.06943 → 0.06877` Code (`-1.0%`) — `EmbProj` `token_embd.weight` is **not** the bottleneck.
+  - `--output-tensor-type bf16` alone: `0.09029 → 0.04455` Wiki (**`-50.7%`**), `0.06943 → 0.04107` Code (**`-40.8%`**) — **`output.weight` (`q6_K`) accounts for 98.5% of the table penalty!**
+  - **Key Mechanistic Verdict:** Unfolding `output_norm` (`Control C`) changes KLD by **literal `0.000%`** because `q6_K` is scale-invariant under global power-of-two rescaling. The table penalty comes from the intrinsic within-row peak-to-RMS outlier shape of `1T-Muon`'s `output.weight` (`max/rms = 19.1×` vs. Adam's `10.4×`) inside `q6_K`'s 256-element super-blocks, which `q8_0`'s 32-element blocks fix completely (`0.0458` ≈ `bf16` `0.0439`). **Yet even with 100% lossless `BF16` head & embeddings (`Control B`), `1T-Muon` still loses to `1T-Adam` by `+245%..+297%` (`3.4×–4.0×`, `z=+34..+59`) on Wiki and `+236%..+363%` (`3.4×–4.6×`) on Code**, with `--imatrix` remaining **`2.0×–11.6×` blinder** inside the pure transformer body!
+
+---
+
+## 7. Artifact Index
+
+- Audit scripts: [part_e_osp14b_audit.py](../part_e_osp14b_audit.py), [part_e_head_unfold_controls.py](../part_e_head_unfold_controls.py)
+- Complete raw JSON results (all 5 checkpoints, per-layer spectra/activations, chunk-level GGUF stats, 10,000-resample bootstrap CIs, 8-scheme PyTorch flip matrix, and 1T head/embedding & unfolding controls): [`part_e_osp14b_results.json`](part_e_osp14b_results.json), [`part_e_1t_head_unfold_controls.json`](part_e_1t_head_unfold_controls.json)
 - Hardware: Single RTX 4090 (24 GB VRAM), unmodified `ghcr.io/ggml-org/llama.cpp:full-cuda-v1.1.1`.
